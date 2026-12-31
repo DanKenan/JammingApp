@@ -1,5 +1,6 @@
+import { cachedFetch } from './cacheService';
 import { getValidAccessToken, clearTokens } from './spotifyAuth';
-import { filterTracks } from './kosherFilter';
+import { filterTracks, resolveCanonical } from './kosherFilter';
 
 function safeParseJson(text) {
   if (!text) return null;
@@ -28,11 +29,14 @@ async function apiFetch(endpoint, options = {}) {
   const text = await resp.text();
   const data = safeParseJson(text);
   if (!resp.ok) {
-    const rawMsg = data?.error?.message || text?.trim() || `Spotify API error (${resp.status})`;
+    const rawMsg =
+      data?.error?.message ||
+      text?.trim() ||
+      `Spotify API error (${resp.status})`;
     if (/active premium subscription required/i.test(rawMsg)) {
       clearTokens();
       throw new Error(
-        'Spotify blocked API access: Spotify now requires the owner of the Spotify Developer App to have an active Spotify Premium subscription (or be added under Dashboard → User Management). You can still search the full live Jewish catalog & play previews right here without Spotify login!'
+        'Spotify blocked API access: Spotify now requires the owner of the Spotify Developer App to have an active Spotify Premium subscription (or be added under Dashboard → User Management). You can still search the full live Jewish catalog & play previews right here without Spotify login!',
       );
     }
     throw new Error(rawMsg);
@@ -44,6 +48,7 @@ function normalizeSpotifyTrack(t) {
   if (!t || !t.id) return null;
   return {
     id: t.id,
+    popularity: t.popularity,
     name: t.name,
     artists: (t.artists || []).map((a) => ({ id: a.id, name: a.name })),
     artistDisplay: (t.artists || []).map((a) => a.name).join(', '),
@@ -53,7 +58,8 @@ function normalizeSpotifyTrack(t) {
     preview_url: t.preview_url || '',
     uri: t.uri,
     explicit: Boolean(t.explicit),
-    spotifyUrl: t.external_urls?.spotify || `https://open.spotify.com/track/${t.id}`,
+    spotifyUrl:
+      t.external_urls?.spotify || `https://open.spotify.com/track/${t.id}`,
     isDemo: false,
   };
 }
@@ -69,71 +75,62 @@ export async function fetchCurrentUser() {
   };
 }
 
-export async function searchKosherTracks(term, filterOptions = {}) {
-  const q = String(term || '').trim();
-  if (!q) return { passed: [], blocked: [], total: 0, counts: {} };
-  const data = await apiFetch(`/search?type=track&limit=50&q=${encodeURIComponent(q)}`);
-  const raw = (data?.tracks?.items || []).map(normalizeSpotifyTrack).filter(Boolean);
-  return filterTracks(raw, filterOptions);
+export async function spotifySearch(term, user) {
+  return (
+    await cachedFetch('search:' + user.id + ':' + term, async () => {
+      const data = await apiFetch(
+        '/search?type=track&limit=10&q=' + encodeURIComponent(term),
+      );
+      return data.tracks.items.map(normalizeSpotifyTrack).filter(Boolean);
+    })
+  ).data;
 }
 
-/**
- * Live public catalog search (works with ZERO Spotify login or Premium subscription).
- * Fetches real tracks, album art, and 30s audio previews from Apple's public search API,
- * then runs them through the exact same strict Kosher & Kol Isha filter!
- */
-export async function searchPublicKosherTracks(term, filterOptions = {}) {
-  const q = String(term || '').trim();
-  if (!q) return { passed: [], blocked: [], total: 0, counts: {}, rawTracks: [] };
-  const resp = await fetch(
-    `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&limit=60`
+export async function favorites(user) {
+  return (
+    await cachedFetch('top:' + user.id, async () =>
+      (await apiFetch('/me/top/tracks?limit=50')).items
+        .map(normalizeSpotifyTrack)
+        .filter(Boolean),
+    )
+  ).data;
+}
+
+export async function matchSpotify(track, user, options) {
+  if (track.uri?.startsWith('spotify:track:')) return track;
+  const artist = track.artists[0].name;
+  const results = await spotifySearch(track.name + ' ' + artist, user);
+  return filterTracks(results, options).passed.find(
+    (t) =>
+      resolveCanonical(t.name) === resolveCanonical(track.name) &&
+      resolveCanonical(t.artists[0].name) === resolveCanonical(artist),
   );
-  if (!resp.ok) throw new Error(`Catalog search error (${resp.status})`);
-  const data = await resp.json();
-  const raw = (data?.results || [])
-    .filter((r) => r.trackId && r.trackName && r.artistName)
-    .map((r) => {
-      const splitArtists = String(r.artistName)
-        .split(/,|&|feat\.?|ft\.?/i)
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .map((name) => ({ name }));
-      return {
-        id: `pub-${r.trackId}`,
-        name: r.trackName,
-        artists: splitArtists.length ? splitArtists : [{ name: r.artistName }],
-        artistDisplay: r.artistName,
-        album: r.collectionName || '',
-        image: (r.artworkUrl100 || '').replace('100x100', '300x300'),
-        duration_ms: r.trackTimeMillis || 0,
-        preview_url: r.previewUrl || '',
-        uri: `spotify:search:${r.artistName} ${r.trackName}`,
-        spotifySearchUrl: `https://open.spotify.com/search/${encodeURIComponent(`${r.artistName} ${r.trackName}`)}`,
-        explicit: r.trackExplicitness === 'explicit',
-        isDemo: true,
-      };
-    });
-  const res = filterTracks(raw, filterOptions);
-  return { ...res, rawTracks: raw };
 }
 
-export async function savePlaylistToSpotify({ name, description = '', isPublic = false, trackUris = [] }) {
+export async function savePlaylistToSpotify({
+  name,
+  description = '',
+  isPublic = false,
+  trackUris = [],
+}) {
   const cleanName = String(name || '').trim();
   if (!cleanName) throw new Error('Please give your playlist a name.');
-  if (!trackUris.length) throw new Error('Add at least one track before saving.');
+  if (!trackUris.length)
+    throw new Error('Add at least one track before saving.');
 
-  const user = await fetchCurrentUser();
-  const created = await apiFetch(`/users/${encodeURIComponent(user.id)}/playlists`, {
+  const created = await apiFetch(`/me/playlists`, {
     method: 'POST',
     body: JSON.stringify({
       name: cleanName,
-      description: description || 'Created with Jamming · Kosher Jewish Music Filter',
+      description:
+        description ||
+        'Created with YiddisheVibes · Kosher Jewish Music Filter',
       public: Boolean(isPublic),
     }),
   });
 
   for (let i = 0; i < trackUris.length; i += 100) {
-    await apiFetch(`/playlists/${encodeURIComponent(created.id)}/tracks`, {
+    await apiFetch(`/playlists/${encodeURIComponent(created.id)}/items`, {
       method: 'POST',
       body: JSON.stringify({ uris: trackUris.slice(i, i + 100) }),
     });
@@ -141,27 +138,44 @@ export async function savePlaylistToSpotify({ name, description = '', isPublic =
   return {
     id: created.id,
     name: created.name,
-    url: created.external_urls?.spotify || `https://open.spotify.com/playlist/${created.id}`,
+    url:
+      created.external_urls?.spotify ||
+      `https://open.spotify.com/playlist/${created.id}`,
     trackCount: trackUris.length,
   };
 }
 
 export async function fetchUserPlaylists() {
-  const data = await apiFetch('/me/playlists?limit=30');
+  const data = await pages('/me/playlists');
   return (data?.items || []).filter(Boolean).map((p) => ({
     id: p.id,
     name: p.name,
     image: p.images?.[0]?.url || '',
-    totalTracks: p.tracks?.total || 0,
+    totalTracks: p.items?.total ?? p.tracks?.total ?? 0,
     owner: p.owner?.display_name || '',
-    url: p.external_urls?.spotify || `https://open.spotify.com/playlist/${p.id}`,
+    url:
+      p.external_urls?.spotify || `https://open.spotify.com/playlist/${p.id}`,
   }));
 }
 
-export async function fetchFilteredPlaylistTracks(playlistId, filterOptions = {}) {
-  const data = await apiFetch(`/playlists/${encodeURIComponent(playlistId)}/tracks?limit=100`);
+export async function fetchFilteredPlaylistTracks(
+  playlistId,
+  filterOptions = {},
+) {
+  const data = await pages(
+    `/playlists/${encodeURIComponent(playlistId)}/items`,
+  );
   const raw = (data?.items || [])
-    .map((item) => normalizeSpotifyTrack(item?.track))
+    .map((item) => normalizeSpotifyTrack(item?.item ?? item?.track))
     .filter(Boolean);
   return filterTracks(raw, filterOptions);
+}
+
+async function pages(path) {
+  const items = [];
+  while (true) {
+    const page = await apiFetch(path + '?limit=50&offset=' + items.length);
+    items.push(...page.items);
+    if (!page.next || !page.items.length) return { items };
+  }
 }

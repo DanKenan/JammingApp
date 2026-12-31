@@ -12,7 +12,7 @@ export function getCached(key) {
     const raw = localStorage.getItem(PREFIX + key);
     if (!raw) return null;
     const { expiresAt, value } = JSON.parse(raw);
-    if (Date.now() > expiresAt) {
+    if (Date.now() >= expiresAt) {
       localStorage.removeItem(PREFIX + key);
       return null;
     }
@@ -35,7 +35,7 @@ export function setCached(key, value, ttlMs = DEFAULT_TTL_MS) {
 
 export async function cachedFetch(key, fetcher, ttlMs = DEFAULT_TTL_MS) {
   const hit = getCached(key);
-  if (hit) return { data: hit, fromCache: true };
+  if (hit !== null) return { data: hit, fromCache: true };
   const data = await fetcher();
   setCached(key, data, ttlMs);
   return { data, fromCache: false };

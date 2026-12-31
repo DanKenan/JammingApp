@@ -1,787 +1,849 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import demoTracks from './data/demoTracks.json';
+import React, { useEffect, useState, useRef, useMemo } from 'react';
 import {
+  evaluateArtist,
   filterTracks,
-  getArtistStats,
+  resolveCanonical as key,
   getCatalogLists,
-  normalizeName,
 } from './services/kosherFilter';
 import {
-  clearTokens,
-  getClientId,
-  getRedirectUri,
-  getValidAccessToken,
-  handleSpotifyCallback,
-  setClientId,
+  getStoredToken,
+  getRefreshToken,
   startSpotifyLogin,
+  handleSpotifyCallback,
+  clearTokens,
 } from './services/spotifyAuth';
+import * as spotify from './services/spotifyApi';
+import SpotifyPlayer from './SpotifyPlayer';
 import {
-  fetchCurrentUser,
-  fetchFilteredPlaylistTracks,
-  fetchUserPlaylists,
-  savePlaylistToSpotify,
-  searchKosherTracks,
-  searchPublicKosherTracks,
-} from './services/spotifyApi';
+  carousels,
+  artists,
+  all,
+  byArtist,
+  artistPage,
+  albumTracks,
+  searchPublic,
+} from './services/catalog';
+import { advance, append } from './services/queue';
 
-const QUICK_ARTISTS = [
-  'Avraham Fried',
-  'Ishay Ribo',
-  'Benny Friedman',
-  'Yaakov Shwekey',
-  'Mordechai Shapiro',
-  'Shmueli Ungar',
-  '8th Day',
-  'Joey Newcomb',
-  'Nissim Black',
-  'Motty Steinmetz',
-  'Mordechai Ben David',
-  'Eli Marcus',
-];
-
-function fmtTime(ms) {
-  const s = Math.floor((ms || 0) / 1000);
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${m}:${rem < 10 ? '0' : ''}${rem}`;
-}
-
-function loadJson(key, fallback) {
+const session = handleSpotifyCallback().then(() =>
+  getStoredToken() || getRefreshToken() ? spotify.fetchCurrentUser() : null,
+);
+const artist = (t) => t.artists[0].name;
+function read(name, fallback = []) {
   try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
+    return JSON.parse(localStorage.getItem(name)) ?? fallback;
   } catch {
     return fallback;
   }
 }
+function Cover({ item }) {
+  return (
+    <img
+      loading="lazy"
+      alt=""
+      src={item.image || '/favicon.svg'}
+      onError={(e) => {
+        e.currentTarget.src = '/favicon.svg';
+      }}
+    />
+  );
+}
+function Carousel({ title, children }) {
+  const row = useRef();
+  return (
+    <section>
+      <div className="heading">
+        <h2>{title}</h2>
+        {[-1, 1].map((dir) => (
+          <button
+            key={dir}
+            aria-label={dir < 0 ? 'Scroll left' : 'Scroll right'}
+            onClick={() =>
+              row.current.scrollBy({
+                left: dir * row.current.clientWidth * 0.85,
+                behavior: 'smooth',
+              })
+            }
+          >
+            {dir < 0 ? '‹' : '›'}
+          </button>
+        ))}
+      </div>
+      <div className="rail" ref={row}>
+        {children}
+      </div>
+    </section>
+  );
+}
+function Album({ album, safe, add, rows, report }) {
+  const [list, setList] = useState(null);
+  const [busy, setBusy] = useState(false);
+  async function load(target) {
+    if (!target && list) return setList(null);
+    setBusy(true);
+    try {
+      const tracks = safe(await albumTracks(album));
+      if (!tracks.length) throw Error('No eligible tracks on this album');
+      if (target) add(tracks, target);
+      else setList(tracks);
+    } catch (e) {
+      report(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <article>
+      <div className="line">
+        <Cover item={album} />
+        <button
+          className="label"
+          disabled={busy}
+          onClick={() => load()}
+          aria-expanded={!!list}
+        >
+          {album.name} {list ? '⌃' : '⌄'}
+        </button>
+        {['Queue', 'Playlist'].map((target) => (
+          <button disabled={busy} key={target} onClick={() => load(target)}>
+            + Add Full Album to {target}
+          </button>
+        ))}
+      </div>
+      {busy ? <div className="loading" /> : list && rows(list)}
+    </article>
+  );
+}
+function Library({ options, push, report }) {
+  const [library, setLibrary] = useState(null),
+    [inspected, inspect] = useState({});
+  useEffect(() => {
+    let live = true;
+    spotify
+      .fetchUserPlaylists()
+      .then((data) => live && setLibrary(data))
+      .catch((e) => {
+        setLibrary([]);
+        report(e.message);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return (
+    <>
+      <h2>Your Spotify Library (Filtered)</h2>
+      {!library ? (
+        <div className="loading" />
+      ) : (
+        library.map((p) => {
+          const result = inspected[p.id];
+          return (
+            <article className="line" key={p.id}>
+              <b>{p.name}</b>
+              {result ? (
+                <>
+                  <span>
+                    {result.passed.length} kosher · {result.blocked.length}{' '}
+                    filtered
+                  </span>
+                  <button
+                    disabled={!result.passed.length}
+                    onClick={() =>
+                      push({
+                        name: p.name + ' · Kosher',
+                        tracks: result.passed,
+                      })
+                    }
+                  >
+                    Save Kosher Copy
+                  </button>
+                </>
+              ) : (
+                <button
+                  onClick={() =>
+                    spotify
+                      .fetchFilteredPlaylistTracks(p.id, options)
+                      .then((r) => inspect((old) => ({ ...old, [p.id]: r })))
+                      .catch((e) => report(e.message))
+                  }
+                >
+                  Inspect
+                </button>
+              )}
+            </article>
+          );
+        })
+      )}
+    </>
+  );
+}
 
 export default function App() {
-  const [tab, setTab] = useState('search'); // search | library | artists
-  const [kolIshaSafe, setKolIshaSafe] = useState(() => loadJson('jamming_kol_isha', true));
-  const [customAllowed, setCustomAllowed] = useState(() => loadJson('jamming_custom_allowed', []));
-  const [customBlocked, setCustomBlocked] = useState(() => loadJson('jamming_custom_blocked', []));
-
-  // Auth & Spotify state
-  const [user, setUser] = useState(null);
-  const [authLoading, setAuthLoading] = useState(true);
-  const [authError, setAuthError] = useState('');
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [clientIdInput, setClientIdInput] = useState(() => getClientId());
-  const [copiedUri, setCopiedUri] = useState(false);
-
-  // Search state
-  const [query, setQuery] = useState('');
-  const [searching, setSearching] = useState(false);
-  const [searchError, setSearchError] = useState('');
-  const [rawSpotifyResults, setRawSpotifyResults] = useState(null);
-
-  // Playlist builder state
-  const [draftName, setDraftName] = useState('My Kosher Playlist');
-  const [draftPublic, setDraftPublic] = useState(false);
-  const [draftTracks, setDraftTracks] = useState([]);
-  const [savingPl, setSavingPl] = useState(false);
-  const [savedNotice, setSavedNotice] = useState(null);
-
-  // Library state
-  const [playlists, setPlaylists] = useState([]);
-  const [loadingLibrary, setLoadingLibrary] = useState(false);
-  const [expandedPl, setExpandedPl] = useState({});
-  const [cloningId, setCloningId] = useState('');
-
-  // Artist directory state
-  const [artistQuery, setArtistQuery] = useState('');
-  const [artistView, setArtistView] = useState('male'); // male | female | custom
-  const [newArtistInput, setNewArtistInput] = useState('');
-
-  // Player state
-  const [nowPlaying, setNowPlaying] = useState(null);
-  const audioRef = useRef(null);
-
-  const filterOptions = useMemo(
-    () => ({ kolIshaSafe, customAllowed, customBlocked, blockExplicit: true }),
-    [kolIshaSafe, customAllowed, customBlocked]
-  );
-
-  const stats = useMemo(() => getArtistStats(), []);
-  const catalog = useMemo(() => getCatalogLists(), []);
-
+  const [page, go] = useState('Home'),
+    [query, setQuery] = useState(''),
+    [search, setSearch] = useState('');
+  const [profile, setProfile] = useState(null),
+    [results, setResults] = useState(null);
+  const [user, setUser] = useState(null),
+    [top, setTop] = useState([]);
+  const premium = user?.product === 'premium';
+  const [settings, toggle] = useState(false);
+  const [options, setOptions] = useState(() => ({
+    kolIshaSafe: read('jamming_kol_isha', true),
+    customAllowed: read('jamming_custom_allowed'),
+    customBlocked: read('jamming_custom_blocked'),
+  }));
+  const safe = (list) => filterTracks(list, options).passed;
+  const [queue, setQueue] = useState([]),
+    [current, setCurrent] = useState(null);
+  const [draft, setDraft] = useState(() => safe(read('yv_draft'))),
+    [saved, setSaved] = useState(() => read('yv_saved'));
+  const [recent, setRecent] = useState(() => read('yv_recent'));
+  const [open, expand] = useState(false),
+    [tab, switchTab] = useState('Queue');
+  const [name, rename] = useState(() => read('yv_name', '')),
+    [isPublic, publish] = useState(() => read('yv_public', false));
+  const [notice, report] = useState(''),
+    [saving, setSaving] = useState(false);
+  const audio = useRef();
   useEffect(() => {
-    localStorage.setItem('jamming_kol_isha', JSON.stringify(kolIshaSafe));
-  }, [kolIshaSafe]);
+    if (notice) {
+      const timer = setTimeout(() => report(''), 4200);
+      return () => clearTimeout(timer);
+    }
+  }, [notice]);
   useEffect(() => {
-    localStorage.setItem('jamming_custom_allowed', JSON.stringify(customAllowed));
-  }, [customAllowed]);
-  useEffect(() => {
-    localStorage.setItem('jamming_custom_blocked', JSON.stringify(customBlocked));
-  }, [customBlocked]);
-
-  // Handle OAuth PKCE callback & restore session on load
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        await handleSpotifyCallback();
-        const token = await getValidAccessToken();
-        if (token && active) {
-          const me = await fetchCurrentUser();
-          if (active) setUser(me);
-        }
-      } catch (err) {
-        if (active) setAuthError(err.message || 'Spotify login failed');
-      } finally {
-        if (active) setAuthLoading(false);
-      }
-    })();
-    return () => { active = false; };
+    session.then(setUser).catch((e) => report(e.message));
   }, []);
-
-  // Load user's Spotify playlists when opening Library tab
   useEffect(() => {
-    if (tab !== 'library' || !user) return;
-    let active = true;
-    setLoadingLibrary(true);
-    fetchUserPlaylists()
-      .then((list) => { if (active) setPlaylists(list); })
-      .catch((err) => { if (active) setSearchError(err.message); })
-      .finally(() => { if (active) setLoadingLibrary(false); });
-    return () => { active = false; };
-  }, [tab, user]);
-
-  // Execute search (Spotify API when signed in; live public Jewish music catalog otherwise!)
-  const runSearch = async (termOverride) => {
-    const q = (termOverride !== undefined ? termOverride : query).trim();
-    setSearchError('');
-    if (!q) {
-      setRawSpotifyResults(null);
-      return;
-    }
-    setSearching(true);
+    let live = true;
+    if (user)
+      spotify
+        .favorites(user)
+        .then((data) => live && setTop(data))
+        .catch((e) => report(e.message));
+    return () => {
+      live = false;
+    };
+  }, [user]);
+  useEffect(() => {
     try {
-      if (user) {
-        const res = await searchKosherTracks(q, filterOptions);
-        setRawSpotifyResults({ term: q, rawTracks: [...res.passed, ...res.blocked.map((b) => b.track)] });
-      } else {
-        const res = await searchPublicKosherTracks(q, filterOptions);
-        setRawSpotifyResults({ term: q, rawTracks: res.rawTracks });
+      localStorage.setItem('yv_name', JSON.stringify(name));
+      localStorage.setItem('yv_public', JSON.stringify(isPublic));
+      localStorage.setItem('yv_draft', JSON.stringify(draft));
+      localStorage.setItem('yv_recent', JSON.stringify(recent));
+    } catch {
+      report('Browser storage full');
+    }
+  }, [draft, recent, name, isPublic]);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    expand(false);
+    let live = true;
+    const fail = (e) => {
+      if (live) {
+        report(e.message);
+        setResults([]);
+        setProfile({ name: page.artist, topTracks: [], albums: [] });
       }
-    } catch (err) {
-      setSearchError(err.message || 'Search failed');
-    } finally {
-      setSearching(false);
+    };
+    if (page.artist) {
+      if (!evaluateArtist(page.artist, options).allowed) {
+        go('Home');
+        return;
+      }
+      setProfile(null);
+      artistPage(page.artist, options)
+        .then((data) => live && setProfile(data))
+        .catch(fail);
+    } else if (page === 'Search') {
+      setResults(null);
+      const local = all.filter((t) =>
+        [t.name, t.album, ...t.artists.map((a) => a.name)].some((s) =>
+          key(s).includes(key(search)),
+        ),
+      );
+      if (local.length) setResults(local);
+      else
+        Promise.allSettled([
+          searchPublic(search),
+          ...(user ? [spotify.spotifySearch(search, user)] : []),
+        ]).then((res) => {
+          if (!live) return;
+          if (res.every((x) => x.status === 'rejected'))
+            return fail(res[0].reason);
+          setResults(
+            append(
+              [],
+              res.flatMap((x) => x.value || []),
+            ),
+          );
+        });
     }
-  };
+    return () => {
+      live = false;
+    };
+  }, [page, search, options, user]);
 
-  // Filtered tracks for display (reacts INSTANTLY when Kol Isha toggle or custom allow/block changes!)
-  const filteredView = useMemo(() => {
-    if (rawSpotifyResults) {
-      return filterTracks(rawSpotifyResults.rawTracks, filterOptions);
-    }
-    const qNorm = normalizeName(query);
-    const subset = qNorm
-      ? demoTracks.filter((t) =>
-          normalizeName(`${t.name} ${t.artistDisplay} ${t.album}`).includes(qNorm)
-        )
-      : demoTracks;
-    return filterTracks(subset, filterOptions);
-  }, [user, rawSpotifyResults, query, filterOptions]);
-
-  const toggleDraftTrack = (track) => {
-    setSavedNotice(null);
-    setDraftTracks((prev) =>
-      prev.some((t) => t.id === track.id)
-        ? prev.filter((t) => t.id !== track.id)
-        : [...prev, track]
+  function change(next) {
+    setOptions(next);
+    const clean = (list) => filterTracks(list, next).passed;
+    setQueue(clean);
+    setDraft(clean);
+    if (current && !clean([current]).length) setCurrent(null);
+    localStorage.setItem('jamming_kol_isha', JSON.stringify(next.kolIshaSafe));
+    localStorage.setItem(
+      'jamming_custom_allowed',
+      JSON.stringify(next.customAllowed),
     );
-  };
-
-  const handleSavePlaylist = async () => {
-    if (!user) {
-      setSettingsOpen(true);
-      return;
+    localStorage.setItem(
+      'jamming_custom_blocked',
+      JSON.stringify(next.customBlocked),
+    );
+  }
+  function remember(list) {
+    setRecent((old) =>
+      [...new Set([...list.map(artist), ...old])].slice(0, 12),
+    );
+  }
+  function add(list, target) {
+    const tracks = safe(list);
+    if (target === 'Queue') {
+      setQueue((q) => append(q, tracks));
+      remember(tracks);
+    } else setDraft((d) => append(d, tracks));
+    switchTab(target);
+    report(target + ' updated');
+  }
+  function play(track) {
+    if (!track) return setCurrent(null);
+    remember([track]);
+    if (current === track && audio.current) {
+      audio.current.currentTime = 0;
+      audio.current.play().catch((e) => report(e.message));
     }
-    const realUris = draftTracks.filter((t) => !t.isDemo && t.uri?.startsWith('spotify:track:')).map((t) => t.uri);
-    if (!realUris.length) {
-      setSearchError('Search live Spotify tracks after connecting to save them to your Spotify account.');
-      return;
+    setCurrent(track);
+  }
+  function start(list) {
+    const tracks = append([], safe(list));
+    setQueue(tracks);
+    play(tracks[0]);
+  }
+  function remove(t) {
+    if (tab === 'Playlist') setDraft((d) => d.filter((x) => x.id !== t.id));
+    else {
+      if (current?.id === t.id) play(advance(queue, current));
+      setQueue(queue.filter((x) => x.id !== t.id));
     }
-    setSavingPl(true);
-    setSearchError('');
+  }
+  function move(i, step) {
+    const copy = queue.slice();
+    copy.splice(i + step, 0, ...copy.splice(i, 1));
+    setQueue(copy);
+  }
+  const playlist = { name: name.trim(), tracks: draft, isPublic };
+  function save() {
+    const next = [playlist, ...saved];
     try {
-      const saved = await savePlaylistToSpotify({
-        name: draftName,
-        isPublic: draftPublic,
-        trackUris: realUris,
-      });
-      setSavedNotice(saved);
-      setDraftTracks([]);
-    } catch (err) {
-      setSearchError(err.message || 'Could not save playlist');
+      localStorage.setItem('yv_saved', JSON.stringify(next));
+      setSaved(next);
+      report('Saved locally');
+    } catch {
+      report('Storage full. Free some space and try again.');
+    }
+  }
+  async function push(p) {
+    if (saving) return;
+    setSaving(true);
+    try {
+      const uris = [];
+      for (const t of safe(p.tracks)) {
+        const match = await spotify.matchSpotify(t, user, options);
+        if (!match) throw Error('No verified Spotify match for ' + t.name);
+        uris.push(match.uri);
+      }
+      await spotify.savePlaylistToSpotify({ ...p, trackUris: uris });
+      report('Saved to Spotify');
+    } catch (e) {
+      report(e.message);
     } finally {
-      setSavingPl(false);
+      setSaving(false);
     }
-  };
-
-  const handleInspectPlaylist = async (pl) => {
-    if (expandedPl[pl.id]) {
-      setExpandedPl((prev) => {
-        const next = { ...prev };
-        delete next[pl.id];
-        return next;
-      });
-      return;
-    }
-    setExpandedPl((prev) => ({ ...prev, [pl.id]: { loading: true } }));
-    try {
-      const res = await fetchFilteredPlaylistTracks(pl.id, filterOptions);
-      setExpandedPl((prev) => ({ ...prev, [pl.id]: { loading: false, ...res } }));
-    } catch (err) {
-      setExpandedPl((prev) => ({ ...prev, [pl.id]: { loading: false, error: err.message } }));
-    }
-  };
-
-  const handleCloneKosherPlaylist = async (pl, passedTracks) => {
-    if (!passedTracks.length) return;
-    setCloningId(pl.id);
-    try {
-      const saved = await savePlaylistToSpotify({
-        name: `${pl.name} (Kosher)`,
-        description: `Kosher-filtered copy of "${pl.name}" created with Jamming`,
-        isPublic: false,
-        trackUris: passedTracks.map((t) => t.uri),
-      });
-      setSavedNotice(saved);
-    } catch (err) {
-      setSearchError(err.message);
-    } finally {
-      setCloningId('');
-    }
-  };
-
-  const handleConnect = async () => {
-    setAuthError('');
-    try {
-      await startSpotifyLogin();
-    } catch (err) {
-      setAuthError(err.message);
-      setSettingsOpen(true);
-    }
-  };
-
-  const handleLogout = () => {
-    clearTokens();
-    setUser(null);
-    setRawSpotifyResults(null);
-    setPlaylists([]);
-  };
-
-  const handleAddCustomArtist = (type) => {
-    const clean = newArtistInput.trim();
-    if (!clean) return;
-    if (type === 'allow') {
-      setCustomAllowed((p) => Array.from(new Set([...p, clean])));
-      setCustomBlocked((p) => p.filter((x) => normalizeName(x) !== normalizeName(clean)));
-    } else {
-      setCustomBlocked((p) => Array.from(new Set([...p, clean])));
-      setCustomAllowed((p) => p.filter((x) => normalizeName(x) !== normalizeName(clean)));
-    }
-    setNewArtistInput('');
-  };
-
-  const directoryItems = useMemo(() => {
-    const q = normalizeName(artistQuery);
-    const list =
-      artistView === 'male'
-        ? catalog.maleJewish
-        : artistView === 'female'
-          ? catalog.femaleOrMixed
-          : [...customAllowed.map((n) => ({ name: n, kind: 'allow' })), ...customBlocked.map((n) => ({ name: n, kind: 'block' }))];
-    if (!q) return list.slice(0, 120);
-    return list
-      .filter((item) => normalizeName(typeof item === 'string' ? item : item.name).includes(q))
-      .slice(0, 120);
-  }, [artistQuery, artistView, catalog, customAllowed, customBlocked]);
-
-  const redirectUri = getRedirectUri();
-
-  return (
-    <div className="app-shell">
-      {/* Top Bar */}
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-mark" aria-hidden="true">♪</div>
-          <div>
-            <h1>Jamming <span className="gold">Kosher</span></h1>
-            <p className="tagline">Find what you love · Protect what you believe</p>
+  }
+  const link = (n) => (
+    <button
+      className="artist"
+      key={n}
+      onClick={() => go({ artist: n, back: page })}
+    >
+      {n}
+    </button>
+  );
+  const info = (t) => (
+    <div className="info">
+      <strong dir="auto" title={t.name}>
+        {t.name}
+      </strong>
+      {t.artists.map((a) => link(a.name))}
+    </div>
+  );
+  const actions = (t) => (
+    <div className="actions">
+      <button
+        title="Play"
+        aria-label={'Play ' + t.name}
+        onClick={() => play(t)}
+      >
+        ▶
+      </button>
+      {['Queue', 'Playlist'].map((target) => (
+        <button key={target} onClick={() => add([t], target)}>
+          + {target}
+        </button>
+      ))}
+    </div>
+  );
+  const rows = (list) =>
+    list.map((t, i) => (
+      <div className="line song" key={t.id}>
+        <small>{i + 1}</small>
+        <Cover item={t} />
+        {info(t)}
+        {actions(t)}
+      </div>
+    ));
+  const rail = (title, list, year) => (
+    <Carousel title={title}>
+      {list.map((t) => (
+        <div className="card" key={t.id}>
+          <div className="art">
+            <Cover item={t} />
+            {year && <small>{t.releaseDate?.slice(0, 4)}</small>}
           </div>
+          {info(t)}
+          {actions(t)}
         </div>
-
-        <div className="topbar-controls">
+      ))}
+    </Carousel>
+  );
+  const recommendations = useMemo(() => {
+    const rank = (t) =>
+      recent.indexOf(artist(t)) < 0 ? 99 : recent.indexOf(artist(t));
+    const mix = all
+      .filter(
+        (t) => t.preview_url && !carousels.trending.some((x) => x.id === t.id),
+      )
+      .sort((a, b) => rank(a) - rank(b));
+    const picks = new Map();
+    for (const t of mix) if (!picks.has(artist(t))) picks.set(artist(t), t);
+    const personal = premium ? safe(top) : [];
+    return personal.length ? personal : safe([...picks.values()]);
+  }, [recent, top, options, premium]);
+  const popularity = (t) =>
+    top.find(
+      (x) => key(x.name) === key(t.name) && key(artist(x)) === key(artist(t)),
+    )?.popularity || 0;
+  const featuredArtists = new Set(carousels.trending.map(artist));
+  const trending = safe([
+    ...carousels.trending,
+    ...artists
+      .filter((a) => !featuredArtists.has(a.name))
+      .map((a) => a.topTracks[0]),
+  ]).sort((a, b) => popularity(b) - popularity(a));
+  const featured = trending[0];
+  const songs = profile?.topTracks.slice(0, 10);
+  const selected = tab === 'Queue' ? queue : draft;
+  const lists = getCatalogLists();
+  function submit(e) {
+    e.preventDefault();
+    const term = query.trim();
+    if (!key(term)) return;
+    const match =
+      byArtist(term)?.name ||
+      [
+        ...lists.maleJewish,
+        ...lists.femaleOrMixed,
+        ...options.customAllowed,
+      ].find((n) => key(n) === key(term));
+    if (match && evaluateArtist(match, options).allowed)
+      go({ artist: match, back: 'Home' });
+    else {
+      setSearch(term);
+      go('Search');
+    }
+  }
+  return (
+    <>
+      <header>
+        <div className="wrap bar">
+          <button className="logo" onClick={() => go('Home')}>
+            <img src="/logo.svg" alt="YiddisheVibes" />
+          </button>
+          <nav>
+            {['Home', 'Saved Playlists'].map((n) => (
+              <button
+                key={n}
+                className={page === n ? 'active' : ''}
+                onClick={() => go(n)}
+              >
+                {n}
+              </button>
+            ))}
+          </nav>
+          <form onSubmit={submit}>
+            <input
+              type="search"
+              placeholder="Search artists, albums, songs"
+              aria-label="Search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <button aria-label="Submit search">⌕</button>
+          </form>
           <button
-            type="button"
-            className={`shield-toggle ${kolIshaSafe ? 'on' : 'off'}`}
-            onClick={() => setKolIshaSafe((v) => !v)}
-            title="Toggle Men-Only (Kol Isha Safe) filter"
+            aria-label="Filter settings"
+            onClick={() => toggle(!settings)}
           >
-            <span className="dot" />
-            {kolIshaSafe ? 'Men-Only · Kol Isha Safe' : 'All Jewish Artists'}
+            ⚙
           </button>
-
-          <button type="button" className="btn-ghost" onClick={() => setSettingsOpen(true)}>
-            ⚙ Setup
+          <button
+            className="gold"
+            onClick={() =>
+              user
+                ? (clearTokens(), setUser(null), setTop([]))
+                : startSpotifyLogin().catch((e) => report(e.message))
+            }
+          >
+            {user ? 'Disconnect' : 'Connect Spotify'}
           </button>
-
-          {user ? (
-            <div className="user-pill">
-              {user.image && <img src={user.image} alt="" className="avatar" />}
-              <span>{user.name}</span>
-              <button type="button" className="btn-mini" onClick={handleLogout}>Sign out</button>
-            </div>
-          ) : (
-            <button type="button" className="btn-spotify" onClick={handleConnect} disabled={authLoading}>
-              {authLoading ? 'Checking…' : 'Connect Spotify'}
-            </button>
-          )}
         </div>
       </header>
-
-      {/* Navigation Tabs */}
-      <nav className="tabs">
-        <button type="button" className={tab === 'search' ? 'active' : ''} onClick={() => setTab('search')}>
-          🔍 Search & Build
-        </button>
-        <button type="button" className={tab === 'library' ? 'active' : ''} onClick={() => setTab('library')}>
-          📚 My Filtered Library
-        </button>
-        <button type="button" className={tab === 'artists' ? 'active' : ''} onClick={() => setTab('artists')}>
-          🎤 Kosher Artists ({stats.maleCount})
-        </button>
-      </nav>
-
-      {/* Alerts */}
-      {authError && (
-        <div className="banner banner-err">
-          <span>{authError}</span>
-          <button type="button" className="btn-mini" onClick={() => setSettingsOpen(true)}>Check Redirect URI</button>
-        </div>
-      )}
-      {searchError && (
-        <div className="banner banner-err">
-          <span>{searchError}</span>
-          <button type="button" className="btn-mini" onClick={() => setSearchError('')}>Dismiss</button>
-        </div>
-      )}
-      {savedNotice && (
-        <div className="banner banner-ok">
-          <span>
-            Saved <strong>{savedNotice.name}</strong> ({savedNotice.trackCount} kosher tracks) to your Spotify!
-          </span>
-          <a href={savedNotice.url} target="_blank" rel="noreferrer" className="btn-mini">
-            Open in Spotify ↗
-          </a>
-        </div>
-      )}
-
-      {/* Main Content */}
-      <main className="main-grid">
-        {tab === 'search' && (
-          <>
-            <section className="panel">
-              {!user && (
-                <div className="preview-note">
-                  <div>
-                    <strong>Live Kosher Search (No Login Needed):</strong> Search any Jewish singer or song right now, play 30s audio previews, and toggle <em>Kol Isha Safe</em>. Connect a Spotify Premium account to save playlists directly to Spotify.
-                  </div>
-                  <button type="button" className="btn-mini" onClick={() => setSettingsOpen(true)}>
-                    Spotify Setup
-                  </button>
-                </div>
-              )}
-
-              <form
-                className="search-row"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  runSearch();
-                }}
-              >
+      <main className="wrap">
+        {settings && (
+          <article>
+            <label>
+              <input
+                type="checkbox"
+                checked={options.kolIshaSafe}
+                onChange={() =>
+                  change({ ...options, kolIshaSafe: !options.kolIshaSafe })
+                }
+              />{' '}
+              Men-Only · Kol Isha Safe
+            </label>
+            {['customAllowed', 'customBlocked'].map((field, i) => (
+              <label key={field}>
+                {i ? 'Block' : 'Allow'} artists (comma separated)
                 <input
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search Jewish songs or artists (e.g. Avraham Fried, Ishay Ribo, Chabad Niggunim)…"
-                />
-                <button type="submit" className="btn-primary" disabled={searching}>
-                  {searching ? 'Searching…' : 'Search'}
-                </button>
-              </form>
-
-              <div className="chips">
-                {QUICK_ARTISTS.map((artist) => (
-                  <button
-                    key={artist}
-                    type="button"
-                    className="chip"
-                    onClick={() => {
-                      setQuery(artist);
-                      runSearch(artist);
-                    }}
-                  >
-                    {artist}
-                  </button>
-                ))}
-              </div>
-
-              <div className="filter-bar">
-                <span className="pill pill-ok">✓ {filteredView.passed.length} kosher tracks shown</span>
-                <span className="pill pill-muted">
-                  🛡 {filteredView.blocked.length} filtered out
-                  {filteredView.counts.kol_isha_blocked ? ` (${filteredView.counts.kol_isha_blocked} Kol Isha)` : ''}
-                  {filteredView.counts.not_in_jewish_allowlist ? ` (${filteredView.counts.not_in_jewish_allowlist} outside allowlist)` : ''}
-                </span>
-              </div>
-
-              <ul className="track-list">
-                {filteredView.passed.length === 0 ? (
-                  <li className="empty">
-                    No kosher tracks matched your search. Try another Jewish artist or switch artists from the chips above.
-                  </li>
-                ) : (
-                  filteredView.passed.map((t) => {
-                    const inDraft = draftTracks.some((d) => d.id === t.id);
-                    const isPlaying = nowPlaying?.id === t.id;
-                    return (
-                      <li key={t.id} className={`track-row ${isPlaying ? 'playing' : ''}`}>
-                        <button
-                          type="button"
-                          className="play-btn"
-                          onClick={() => setNowPlaying(t)}
-                          title="Play track"
-                        >
-                          {isPlaying ? '❚❚' : '▶'}
-                        </button>
-                        {t.image ? (
-                          <img src={t.image} alt="" className="cover" />
-                        ) : (
-                          <div className="cover cover-fallback">♪</div>
-                        )}
-                        <div className="track-meta">
-                          <div className="track-name">{t.name}</div>
-                          <div className="track-sub">
-                            {t.artistDisplay} {t.album ? `· ${t.album}` : ''}
-                          </div>
-                        </div>
-                        <span className="dur">{fmtTime(t.duration_ms)}</span>
-                        <button
-                          type="button"
-                          className={`add-btn ${inDraft ? 'added' : ''}`}
-                          onClick={() => toggleDraftTrack(t)}
-                        >
-                          {inDraft ? '✓ Added' : '+ Add'}
-                        </button>
-                      </li>
-                    );
-                  })
-                )}
-              </ul>
-            </section>
-
-            {/* Playlist Builder */}
-            <aside className="panel builder-panel">
-              <h2>Playlist Builder ({draftTracks.length})</h2>
-              <label className="field">
-                <span>Playlist Name</span>
-                <input
-                  type="text"
-                  value={draftName}
-                  onChange={(e) => setDraftName(e.target.value)}
-                  placeholder="Shabbos Afternoon / Driving Niggunim"
+                  defaultValue={options[field].join(', ')}
+                  onBlur={(e) =>
+                    change({
+                      ...options,
+                      [field]: e.target.value
+                        .split(',')
+                        .map((n) => n.trim())
+                        .filter(Boolean),
+                    })
+                  }
                 />
               </label>
-
-              <label className="check-row">
-                <input
-                  type="checkbox"
-                  checked={draftPublic}
-                  onChange={(e) => setDraftPublic(e.target.checked)}
-                />
-                <span>Make playlist public on Spotify</span>
-              </label>
-
-              <ul className="draft-list">
-                {draftTracks.length === 0 ? (
-                  <li className="empty-small">Click <strong>+ Add</strong> on any kosher track to build your playlist.</li>
-                ) : (
-                  draftTracks.map((t) => (
-                    <li key={t.id} className="draft-row">
-                      <div>
-                        <div className="track-name">{t.name}</div>
-                        <div className="track-sub">{t.artistDisplay}</div>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn-mini"
-                        onClick={() => toggleDraftTrack(t)}
-                      >
-                        Remove
-                      </button>
-                    </li>
-                  ))
-                )}
-              </ul>
-
-              <button
-                type="button"
-                className="btn-spotify full"
-                onClick={handleSavePlaylist}
-                disabled={savingPl || draftTracks.length === 0}
-              >
-                {savingPl ? 'Saving to Spotify…' : user ? 'Save Playlist to Spotify' : 'Connect Spotify to Save'}
-              </button>
-            </aside>
-          </>
+            ))}
+          </article>
         )}
-
-        {tab === 'library' && (
-          <section className="panel full-span">
-            <h2>Your Spotify Library — Filtered</h2>
-            {!user ? (
-              <div className="empty">
-                <p>Connect your Spotify account to view your playlists through the Kosher filter and create 100% filtered copies in one click.</p>
-                <button type="button" className="btn-spotify" onClick={handleConnect}>Connect Spotify</button>
-              </div>
-            ) : loadingLibrary ? (
-              <div className="empty">Loading your Spotify playlists…</div>
-            ) : playlists.length === 0 ? (
-              <div className="empty">No Spotify playlists found on this account yet.</div>
-            ) : (
-              <div className="pl-grid">
-                {playlists.map((pl) => {
-                  const exp = expandedPl[pl.id];
-                  return (
-                    <div key={pl.id} className="pl-card">
-                      <div className="pl-head">
-                        {pl.image ? <img src={pl.image} alt="" className="cover" /> : <div className="cover cover-fallback">♪</div>}
-                        <div className="track-meta">
-                          <div className="track-name">{pl.name}</div>
-                          <div className="track-sub">{pl.totalTracks} tracks · {pl.owner}</div>
-                        </div>
-                        <button type="button" className="btn-ghost" onClick={() => handleInspectPlaylist(pl)}>
-                          {exp ? 'Hide' : 'Filter Tracks'}
-                        </button>
-                      </div>
-
-                      {exp && (
-                        <div className="pl-body">
-                          {exp.loading ? (
-                            <p className="track-sub">Filtering playlist…</p>
-                          ) : exp.error ? (
-                            <p className="err-txt">{exp.error}</p>
-                          ) : (
-                            <>
-                              <div className="filter-bar">
-                                <span className="pill pill-ok">✓ {exp.passed.length} kosher</span>
-                                <span className="pill pill-muted">🛡 {exp.blocked.length} filtered out</span>
-                                {exp.passed.length > 0 && (
-                                  <button
-                                    type="button"
-                                    className="btn-mini"
-                                    disabled={cloningId === pl.id}
-                                    onClick={() => handleCloneKosherPlaylist(pl, exp.passed)}
-                                  >
-                                    {cloningId === pl.id ? 'Saving…' : 'Save Kosher Copy to Spotify'}
-                                  </button>
-                                )}
-                              </div>
-                              <ul className="track-list compact">
-                                {exp.passed.slice(0, 25).map((t) => (
-                                  <li key={t.id} className="track-row">
-                                    <button type="button" className="play-btn" onClick={() => setNowPlaying(t)}>▶</button>
-                                    <div className="track-meta">
-                                      <div className="track-name">{t.name}</div>
-                                      <div className="track-sub">{t.artistDisplay}</div>
-                                    </div>
-                                    <span className="dur">{fmtTime(t.duration_ms)}</span>
-                                  </li>
-                                ))}
-                              </ul>
-                            </>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+        {page === 'Home' && (
+          <>
+            {featured && (
+              <div className="hero">
+                <div>
+                  <small>✦ &nbsp; SPOTLIGHT</small>
+                  <h1 dir="auto">{featured.name}</h1>
+                  {link(artist(featured))}
+                  <div className="group">
+                    <button className="gold" onClick={() => play(featured)}>
+                      ▶ &nbsp; Play now
+                    </button>
+                    <button
+                      onClick={() =>
+                        go({ artist: artist(featured), back: page })
+                      }
+                    >
+                      View artist ↗
+                    </button>
+                  </div>
+                </div>
+                <div className="record">
+                  <Cover item={featured} />
+                </div>
               </div>
             )}
-          </section>
+            {rail('Trending / Most Played', trending)}
+            {rail(
+              'New Jewish Releases',
+              safe(carousels.new_releases).sort((a, b) =>
+                b.releaseDate.localeCompare(a.releaseDate),
+              ),
+              true,
+            )}
+            {rail('Recommended For You', recommendations)}
+          </>
         )}
-
-        {tab === 'artists' && (
-          <section className="panel full-span">
-            <div className="dir-head">
-              <div>
-                <h2>Kosher Artist Allowlist</h2>
-                <p className="track-sub">
-                  {stats.maleCount} curated male Jewish artists · {stats.aliasCount} Hebrew/English aliases · {stats.femaleBlockedCount} female/mixed artists blocked in Kol Isha mode · {stats.droppedLegacyCount} non-artist entries cleaned from 2023 scrape.
-                </p>
-              </div>
-              <div className="seg">
-                <button type="button" className={artistView === 'male' ? 'active' : ''} onClick={() => setArtistView('male')}>
-                  Allowed ({stats.maleCount})
-                </button>
-                <button type="button" className={artistView === 'female' ? 'active' : ''} onClick={() => setArtistView('female')}>
-                  Kol Isha Blocked ({stats.femaleBlockedCount})
-                </button>
-                <button type="button" className={artistView === 'custom' ? 'active' : ''} onClick={() => setArtistView('custom')}>
-                  Custom ({customAllowed.length + customBlocked.length})
-                </button>
-              </div>
-            </div>
-
-            <div className="search-row">
-              <input
-                type="text"
-                value={artistQuery}
-                onChange={(e) => setArtistQuery(e.target.value)}
-                placeholder="Search artists in directory…"
-              />
-            </div>
-
-            <div className="custom-row">
-              <input
-                type="text"
-                value={newArtistInput}
-                onChange={(e) => setNewArtistInput(e.target.value)}
-                placeholder="Add custom artist override (e.g. local chazzan or singer)…"
-              />
-              <button type="button" className="btn-primary" onClick={() => handleAddCustomArtist('allow')}>
-                + Allow Artist
-              </button>
-              <button type="button" className="btn-ghost" onClick={() => handleAddCustomArtist('block')}>
-                Block Artist
-              </button>
-            </div>
-
-            <div className="artist-grid">
-              {directoryItems.map((item, idx) => {
-                const name = typeof item === 'string' ? item : item.name;
-                const kind = typeof item === 'string' ? artistView : item.kind;
-                return (
-                  <div key={`${name}-${idx}`} className={`artist-tag ${kind}`}>
-                    <span>{name}</span>
-                    {artistView === 'custom' && (
-                      <button
-                        type="button"
-                        className="x-btn"
-                        onClick={() => {
-                          setCustomAllowed((p) => p.filter((x) => x !== name));
-                          setCustomBlocked((p) => p.filter((x) => x !== name));
-                        }}
-                      >
-                        ×
+        {page === 'Search' && (
+          <>
+            <h2>Results for “{search}”</h2>
+            {!results ? (
+              <div className="loading" />
+            ) : safe(results).length ? (
+              rows(safe(results))
+            ) : (
+              <p>No matching kosher tracks found.</p>
+            )}
+          </>
+        )}
+        {page.artist && (
+          <>
+            <button onClick={() => go(page.back)}>← Back</button>
+            {!profile ? (
+              <div className="loading" />
+            ) : (
+              <>
+                <div
+                  className="hero profile"
+                  style={{
+                    backgroundImage:
+                      'linear-gradient(90deg,#08171566,#081715),url("' +
+                      profile.image +
+                      '")',
+                  }}
+                >
+                  <Cover item={profile} />
+                  <div>
+                    <small>✓ KOSHER VERIFIED</small>
+                    <h1>{profile.name}</h1>
+                    {!!songs.length && (
+                      <div className="group">
+                        <button className="gold" onClick={() => start(songs)}>
+                          ▶ Play Top Tracks
+                        </button>
+                        <button onClick={() => add(songs, 'Queue')}>
+                          + Queue All Top Tracks
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <h2>Must-Listen</h2>
+                {songs.length ? rows(songs) : <p>No eligible songs found.</p>}
+                <h2>Albums</h2>
+                {profile.albums.map((a) => (
+                  <Album
+                    key={a.id}
+                    album={a}
+                    safe={safe}
+                    add={add}
+                    rows={rows}
+                    report={report}
+                  />
+                ))}
+              </>
+            )}
+          </>
+        )}
+        {page === 'Saved Playlists' && (
+          <>
+            <h2>Your Saved Local Playlists</h2>
+            {!saved.length && <p>Save a Playlist Draft to see it here.</p>}
+            {saved.map((p, i) => {
+              const tracks = safe(p.tracks);
+              return (
+                <article key={i}>
+                  <div className="line">
+                    <b>
+                      {p.name} · {tracks.length}
+                    </b>
+                    <button
+                      disabled={!tracks.length}
+                      onClick={() => start(tracks)}
+                    >
+                      ▶ Play playlist
+                    </button>
+                    <button
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(
+                            tracks
+                              .map((t) => t.name + ' — ' + artist(t))
+                              .join('\n'),
+                          );
+                          report('Copied tracklist');
+                        } catch {
+                          report('Clipboard unavailable');
+                        }
+                      }}
+                    >
+                      Copy tracklist
+                    </button>
+                    {premium && (
+                      <button disabled={saving} onClick={() => push(p)}>
+                        Save to Spotify
                       </button>
                     )}
                   </div>
-                );
-              })}
-            </div>
-          </section>
+                  <details>
+                    <summary>Tracks</summary>
+                    {rows(tracks)}
+                  </details>
+                </article>
+              );
+            })}
+            {premium ? (
+              <Library
+                key={JSON.stringify(options)}
+                options={options}
+                push={push}
+                report={report}
+              />
+            ) : (
+              <p>Connect Spotify Premium to inspect your library.</p>
+            )}
+          </>
         )}
       </main>
-
-      {/* Persistent Player Bar */}
-      {nowPlaying && (
-        <footer className="player-bar">
-          {nowPlaying.isDemo ? (
-            <div className="demo-player">
-              {nowPlaying.image && <img src={nowPlaying.image} alt="" className="cover" />}
-              <div className="track-meta">
-                <div className="track-name">{nowPlaying.name}</div>
-                <div className="track-sub">{nowPlaying.artistDisplay} · 30s Audio Preview</div>
-              </div>
-              {nowPlaying.preview_url ? (
-                <audio ref={audioRef} key={nowPlaying.id} src={nowPlaying.preview_url} controls autoPlay className="audio-el" />
-              ) : (
-                <span className="track-sub">Filter demo track (connect Spotify for full streaming)</span>
-              )}
-              {nowPlaying.spotifySearchUrl && (<a href={nowPlaying.spotifySearchUrl} target="_blank" rel="noreferrer" className="btn-mini">Spotify ↗</a>)}
-              <button type="button" className="btn-mini" onClick={() => setNowPlaying(null)}>✕</button>
-            </div>
-          ) : (
-            <div className="embed-wrap">
-              <iframe
-                title={`Spotify player for ${nowPlaying.name}`}
-                src={`https://open.spotify.com/embed/track/${encodeURIComponent(nowPlaying.id)}?utm_source=generator&theme=0`}
-                width="100%"
-                height="80"
-                frameBorder="0"
-                allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
-                loading="lazy"
-              />
-              <button type="button" className="btn-mini close-embed" onClick={() => setNowPlaying(null)}>✕</button>
-            </div>
-          )}
-        </footer>
-      )}
-
-      {/* Spotify Setup Modal */}
-      {settingsOpen && (
-        <div className="modal-bg" onClick={() => setSettingsOpen(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Spotify PKCE Setup</h2>
-            <p className="track-sub">
-              Your recovered Client ID from commit <code>74a35d5</code> is prefilled. To sign in from this URL, add the Redirect URI below inside your{' '}
-              <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noreferrer">
-                Spotify Developer Dashboard
-              </a>{' '}
-              → App Settings → <strong>Redirect URIs</strong>.
-            </p>
-
-            <label className="field">
-              <span>Redirect URI (add this in Spotify Dashboard)</span>
-              <div className="copy-row">
-                <input type="text" readOnly value={redirectUri} />
+      <aside className={current ? 'playing' : ''}>
+        {open && (
+          <div className="drawer">
+            <div className="group">
+              {['Queue', 'Playlist'].map((n) => (
                 <button
-                  type="button"
-                  className="btn-ghost"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(redirectUri);
-                    setCopiedUri(true);
-                    setTimeout(() => setCopiedUri(false), 1800);
-                  }}
+                  key={n}
+                  className={tab === n ? 'active' : ''}
+                  onClick={() => switchTab(n)}
                 >
-                  {copiedUri ? 'Copied!' : 'Copy'}
+                  {n === 'Queue' ? 'Play Queue' : 'Playlist Draft'}
                 </button>
-              </div>
-            </label>
-
-            <label className="field">
-              <span>Spotify Client ID</span>
-              <input
-                type="text"
-                value={clientIdInput}
-                onChange={(e) => setClientIdInput(e.target.value)}
-                placeholder="32-character Spotify Client ID"
-              />
-            </label>
-
-            <div className="modal-actions">
-              <button type="button" className="btn-ghost" onClick={() => setSettingsOpen(false)}>Close</button>
+              ))}
+            </div>
+            <div className="scroll">
+              {!selected.length && <p>Add songs using + {tab}</p>}
+              {selected.map((t, i) => (
+                <div className="line" key={t.id}>
+                  <button onClick={() => play(t)}>▶</button>
+                  {info(t)}
+                  {tab === 'Queue' && (
+                    <>
+                      <button disabled={!i} onClick={() => move(i, -1)}>
+                        ↑
+                      </button>
+                      <button
+                        disabled={i === queue.length - 1}
+                        onClick={() => move(i, 1)}
+                      >
+                        ↓
+                      </button>
+                    </>
+                  )}
+                  <button
+                    aria-label={'Remove ' + t.name}
+                    onClick={() => remove(t)}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+            {tab === 'Queue' ? (
               <button
-                type="button"
-                className="btn-spotify"
                 onClick={() => {
-                  setClientId(clientIdInput);
-                  setSettingsOpen(false);
-                  handleConnect();
+                  setQueue([]);
+                  setCurrent(null);
                 }}
               >
-                Save & Connect Spotify
+                Clear Queue
               </button>
-            </div>
+            ) : (
+              <>
+                <input
+                  placeholder="Playlist name"
+                  value={name}
+                  onChange={(e) => rename(e.target.value)}
+                />
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={isPublic}
+                    onChange={() => publish(!isPublic)}
+                  />
+                  {isPublic ? 'Public' : 'Private'}
+                </label>
+                <button
+                  disabled={!playlist.name || !draft.length}
+                  onClick={save}
+                >
+                  Save Locally
+                </button>
+                {premium && (
+                  <button
+                    disabled={!playlist.name || !draft.length || saving}
+                    onClick={() => push(playlist)}
+                  >
+                    Save to Spotify
+                  </button>
+                )}
+              </>
+            )}
           </div>
-        </div>
+        )}
+        <button
+          className="pill"
+          aria-expanded={open}
+          onClick={() => expand(!open)}
+        >
+          ☷ &nbsp; Queue ({queue.length}) · Playlist Draft ({draft.length})
+          &nbsp; {open ? '⌄' : '⌃'}
+        </button>
+      </aside>
+      {current && (
+        <footer>
+          <Cover item={current} />
+          {info(current)}
+          <button
+            aria-label="Previous"
+            disabled={!advance(queue, current, -1)}
+            onClick={() => play(advance(queue, current, -1))}
+          >
+            ❮
+          </button>
+          {current.preview_url ? (
+            <audio
+              key={current.id}
+              controls
+              autoPlay
+              ref={audio}
+              src={current.preview_url}
+              onEnded={() => play(advance(queue, current))}
+              onError={() => report('Preview unavailable. Try Next.')}
+            />
+          ) : current.uri ? (
+            <SpotifyPlayer
+              track={current}
+              report={report}
+              onEnd={() => play(advance(queue, current))}
+            />
+          ) : (
+            <span>No preview available</span>
+          )}
+          <button
+            aria-label="Next"
+            onClick={() => play(advance(queue, current))}
+          >
+            ❯
+          </button>
+          <button aria-label="Close player" onClick={() => setCurrent(null)}>
+            ×
+          </button>
+        </footer>
       )}
-    </div>
+      {notice && <output>{notice}</output>}
+    </>
   );
 }

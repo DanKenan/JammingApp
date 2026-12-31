@@ -4,5 +4,5 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   plugins: [react()],
   server: { port: 3000 },
-  build: { outDir: 'dist', sourcemap: false }
+  build: { target: 'esnext', outDir: 'dist', sourcemap: false }
 });
