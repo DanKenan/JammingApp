@@ -1,6 +1,15 @@
 import { getValidAccessToken, clearTokens } from './spotifyAuth';
 import { filterTracks } from './kosherFilter';
 
+function safeParseJson(text) {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 async function apiFetch(endpoint, options = {}) {
   const token = await getValidAccessToken();
   if (!token) throw new Error('Not signed in to Spotify.');
@@ -17,11 +26,18 @@ async function apiFetch(endpoint, options = {}) {
     throw new Error('Spotify session expired. Please reconnect.');
   }
   const text = await resp.text();
-  const data = text ? JSON.parse(text) : {};
+  const data = safeParseJson(text);
   if (!resp.ok) {
-    throw new Error(data?.error?.message || `Spotify API error (${resp.status})`);
+    const rawMsg = data?.error?.message || text?.trim() || `Spotify API error (${resp.status})`;
+    if (/active premium subscription required/i.test(rawMsg)) {
+      clearTokens();
+      throw new Error(
+        'Spotify blocked API access: Spotify now requires the owner of the Spotify Developer App to have an active Spotify Premium subscription (or be added under Dashboard → User Management). You can still search the full live Jewish catalog & play previews right here without Spotify login!'
+      );
+    }
+    throw new Error(rawMsg);
   }
-  return data;
+  return data || {};
 }
 
 function normalizeSpotifyTrack(t) {
@@ -61,6 +77,46 @@ export async function searchKosherTracks(term, filterOptions = {}) {
   return filterTracks(raw, filterOptions);
 }
 
+/**
+ * Live public catalog search (works with ZERO Spotify login or Premium subscription).
+ * Fetches real tracks, album art, and 30s audio previews from Apple's public search API,
+ * then runs them through the exact same strict Kosher & Kol Isha filter!
+ */
+export async function searchPublicKosherTracks(term, filterOptions = {}) {
+  const q = String(term || '').trim();
+  if (!q) return { passed: [], blocked: [], total: 0, counts: {}, rawTracks: [] };
+  const resp = await fetch(
+    `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&limit=60`
+  );
+  if (!resp.ok) throw new Error(`Catalog search error (${resp.status})`);
+  const data = await resp.json();
+  const raw = (data?.results || [])
+    .filter((r) => r.trackId && r.trackName && r.artistName)
+    .map((r) => {
+      const splitArtists = String(r.artistName)
+        .split(/,|&|feat\.?|ft\.?/i)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((name) => ({ name }));
+      return {
+        id: `pub-${r.trackId}`,
+        name: r.trackName,
+        artists: splitArtists.length ? splitArtists : [{ name: r.artistName }],
+        artistDisplay: r.artistName,
+        album: r.collectionName || '',
+        image: (r.artworkUrl100 || '').replace('100x100', '300x300'),
+        duration_ms: r.trackTimeMillis || 0,
+        preview_url: r.previewUrl || '',
+        uri: `spotify:search:${r.artistName} ${r.trackName}`,
+        spotifySearchUrl: `https://open.spotify.com/search/${encodeURIComponent(`${r.artistName} ${r.trackName}`)}`,
+        explicit: r.trackExplicitness === 'explicit',
+        isDemo: true,
+      };
+    });
+  const res = filterTracks(raw, filterOptions);
+  return { ...res, rawTracks: raw };
+}
+
 export async function savePlaylistToSpotify({ name, description = '', isPublic = false, trackUris = [] }) {
   const cleanName = String(name || '').trim();
   if (!cleanName) throw new Error('Please give your playlist a name.');
@@ -76,7 +132,6 @@ export async function savePlaylistToSpotify({ name, description = '', isPublic =
     }),
   });
 
-  // Spotify accepts max 100 URIs per POST
   for (let i = 0; i < trackUris.length; i += 100) {
     await apiFetch(`/playlists/${encodeURIComponent(created.id)}/tracks`, {
       method: 'POST',

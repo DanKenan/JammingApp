@@ -21,6 +21,7 @@ import {
   fetchUserPlaylists,
   savePlaylistToSpotify,
   searchKosherTracks,
+  searchPublicKosherTracks,
 } from './services/spotifyApi';
 
 const QUICK_ARTISTS = [
@@ -146,22 +147,23 @@ export default function App() {
     return () => { active = false; };
   }, [tab, user]);
 
-  // Execute search (Spotify API when signed in; curated preview catalog otherwise!)
+  // Execute search (Spotify API when signed in; live public Jewish music catalog otherwise!)
   const runSearch = async (termOverride) => {
     const q = (termOverride !== undefined ? termOverride : query).trim();
     setSearchError('');
-    if (!user) {
-      setRawSpotifyResults(null);
-      return;
-    }
     if (!q) {
       setRawSpotifyResults(null);
       return;
     }
     setSearching(true);
     try {
-      const res = await searchKosherTracks(q, filterOptions);
-      setRawSpotifyResults({ term: q, rawTracks: [...res.passed, ...res.blocked.map((b) => b.track)] });
+      if (user) {
+        const res = await searchKosherTracks(q, filterOptions);
+        setRawSpotifyResults({ term: q, rawTracks: [...res.passed, ...res.blocked.map((b) => b.track)] });
+      } else {
+        const res = await searchPublicKosherTracks(q, filterOptions);
+        setRawSpotifyResults({ term: q, rawTracks: res.rawTracks });
+      }
     } catch (err) {
       setSearchError(err.message || 'Search failed');
     } finally {
@@ -171,7 +173,7 @@ export default function App() {
 
   // Filtered tracks for display (reacts INSTANTLY when Kol Isha toggle or custom allow/block changes!)
   const filteredView = useMemo(() => {
-    if (user && rawSpotifyResults) {
+    if (rawSpotifyResults) {
       return filterTracks(rawSpotifyResults.rawTracks, filterOptions);
     }
     const qNorm = normalizeName(query);
@@ -387,7 +389,7 @@ export default function App() {
               {!user && (
                 <div className="preview-note">
                   <div>
-                    <strong>Instant Preview Mode:</strong> Try searching, playing 30s previews, and toggling <em>Kol Isha Safe</em> right now. Connect Spotify to search the full Spotify catalog and save playlists directly to your account.
+                    <strong>Live Kosher Search (No Login Needed):</strong> Search any Jewish singer or song right now, play 30s audio previews, and toggle <em>Kol Isha Safe</em>. Connect a Spotify Premium account to save playlists directly to Spotify.
                   </div>
                   <button type="button" className="btn-mini" onClick={() => setSettingsOpen(true)}>
                     Spotify Setup
@@ -406,7 +408,7 @@ export default function App() {
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder={user ? 'Search Spotify for Jewish songs or artists (English or עברית)…' : 'Filter preview tracks (e.g. Avraham Fried, Ishay Ribo, Benny Friedman)…'}
+                  placeholder="Search Jewish songs or artists (e.g. Avraham Fried, Ishay Ribo, Chabad Niggunim)…"
                 />
                 <button type="submit" className="btn-primary" disabled={searching}>
                   {searching ? 'Searching…' : 'Search'}
@@ -421,7 +423,7 @@ export default function App() {
                     className="chip"
                     onClick={() => {
                       setQuery(artist);
-                      if (user) runSearch(artist);
+                      runSearch(artist);
                     }}
                   >
                     {artist}
@@ -702,6 +704,7 @@ export default function App() {
               ) : (
                 <span className="track-sub">Filter demo track (connect Spotify for full streaming)</span>
               )}
+              {nowPlaying.spotifySearchUrl && (<a href={nowPlaying.spotifySearchUrl} target="_blank" rel="noreferrer" className="btn-mini">Spotify ↗</a>)}
               <button type="button" className="btn-mini" onClick={() => setNowPlaying(null)}>✕</button>
             </div>
           ) : (

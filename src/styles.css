@@ -184,3 +184,16 @@ input[type="text"]:focus { outline: none; border-color: var(--gold); }
 .modal h2 { margin: 0 0 8px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
 .err-txt { color: #ff9c9c; font-size: 13px; }
+
+/* Mobile overflow & readability fixes */
+html, body, .app-shell { overflow-x: hidden; }
+.panel, .main-grid > * { min-width: 0; max-width: 100%; }
+.preview-note, .banner { flex-wrap: wrap; }
+.search-row { flex-wrap: wrap; }
+.search-row input[type="text"] { min-width: 0; width: 100%; }
+.track-row { flex-wrap: nowrap; min-width: 0; }
+@media (max-width: 520px) {
+  .app-shell { padding: 14px 12px 115px; }
+  .panel { padding: 14px 12px; }
+  .dur { display: none; }
+}
