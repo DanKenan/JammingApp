@@ -22,7 +22,8 @@ export function setClientId(id) {
 }
 
 export function getRedirectUri() {
-  return window.location.origin + '/';
+  const path = window.location.pathname.endsWith('/') ? window.location.pathname : window.location.pathname + '/';
+  return window.location.origin + path;
 }
 
 export function generateCodeVerifier(length = 64) {
@@ -98,14 +99,14 @@ export async function handleSpotifyCallback() {
   const state = url.searchParams.get('state');
 
   if (err) {
-    window.history.replaceState({}, '', '/');
+    window.history.replaceState({}, '', window.location.pathname);
     throw new Error(`Spotify login cancelled or rejected: ${err}`);
   }
   if (!code) return null;
 
   const expectedState = sessionStorage.getItem(STORAGE_PREFIX + 'oauth_state');
   const verifier = sessionStorage.getItem(STORAGE_PREFIX + 'pkce_verifier');
-  window.history.replaceState({}, '', '/');
+  window.history.replaceState({}, '', window.location.pathname);
 
   if (!verifier || (expectedState && state !== expectedState)) {
     throw new Error('Login session expired — please click Connect Spotify again.');
