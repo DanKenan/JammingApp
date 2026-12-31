@@ -41,9 +41,9 @@ function Cover({ item }) {
     <img
       loading="lazy"
       alt=""
-      src={item.image || './favicon.svg'}
+      src={item.image || './favicon.png'}
       onError={(e) => {
-        e.currentTarget.src = './favicon.svg';
+        e.currentTarget.src = './favicon.png';
       }}
     />
   );
@@ -473,7 +473,7 @@ export default function App() {
       <header>
         <div className="wrap bar">
           <button className="logo" onClick={() => go('Home')}>
-            <img src="./logo.svg" alt="YiddisheVibes" />
+            <img src="./logo.png" alt="YiddisheVibes" />
           </button>
           <nav>
             {['Home', 'Saved Playlists'].map((n) => (
