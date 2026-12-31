@@ -1,3 +1,4 @@
+import { releaseDefaults } from './releaseDefaults';
 import snapshotUrl from '../data/catalogSnapshot.json?url';
 import { resolveCanonical as key, filterTracks } from './kosherFilter';
 import { remoteArtist } from './discography';
@@ -8,7 +9,8 @@ export const { artists, carousels } = await fetch(snapshotUrl).then((r) =>
 );
 export const releases = artists.flatMap((a) => [...a.albums, ...a.singles]);
 for (const release of releases) {
-  for (const track of release.tracks) track.image ??= release.image;
+  const defaults = releaseDefaults(release);
+  release.tracks = release.tracks.map((track) => ({ ...defaults, ...track }));
 }
 export const all = append(
   artists.flatMap((a) => a.topTracks),

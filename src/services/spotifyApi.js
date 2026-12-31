@@ -122,9 +122,7 @@ export async function savePlaylistToSpotify({
     method: 'POST',
     body: JSON.stringify({
       name: cleanName,
-      description:
-        description ||
-        'Created with YiddisheVibes',
+      description: description || 'Created with YiddisheVibes',
       public: Boolean(isPublic),
     }),
   });
@@ -178,4 +176,12 @@ async function pages(path) {
     items.push(...page.items);
     if (!page.next || !page.items.length) return { items };
   }
+}
+
+export function playOnDevice(device, uri, signal) {
+  return apiFetch('/me/player/play?device_id=' + encodeURIComponent(device), {
+    method: 'PUT',
+    signal,
+    body: JSON.stringify({ uris: [uri] }),
+  });
 }

@@ -8,6 +8,9 @@ export const SPOTIFY_SCOPES = [
   'playlist-modify-private',
   'user-read-private',
   'user-top-read',
+  'streaming',
+  'user-read-playback-state',
+  'user-modify-playback-state',
   'user-read-email',
 ].join(' ');
 

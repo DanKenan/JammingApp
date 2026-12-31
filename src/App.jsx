@@ -15,7 +15,8 @@ import {
   clearTokens,
 } from './services/spotifyAuth';
 import * as spotify from './services/spotifyApi';
-import SpotifyPlayer from './SpotifyPlayer';
+import Player from './Player';
+import { useDevice } from './usePlayback';
 import {
   carousels,
   artists,
@@ -212,7 +213,8 @@ export default function App() {
     [isPublic, publish] = useState(() => read('yv_public', false));
   const [notice, report] = useState(''),
     [saving, setSaving] = useState(false);
-  const audio = useRef();
+  const device = useDevice(user);
+  const [full, setFull] = useState(false);
   useEffect(() => {
     if (notice) {
       const timer = setTimeout(() => report(''), 4200);
@@ -304,14 +306,15 @@ export default function App() {
     switchTab(target);
     report(target + ' updated');
   }
-  function play(track) {
+  function play(track, openPlayer = true) {
     if (!track) return setCurrent(null);
-    remember([track]);
-    if (current === track && audio.current) {
-      audio.current.currentTime = 0;
-      audio.current.play().catch((e) => report(e.message));
+    if (openPlayer) {
+      setFull(true);
+      expand(false);
+      device.current?.activate();
     }
-    setCurrent(track);
+    remember([track]);
+    setCurrent({ ...track });
   }
   function start(list) {
     const tracks = append([], safe(list));
@@ -321,7 +324,7 @@ export default function App() {
   function remove(t) {
     if (tab === 'Playlist') setDraft((d) => d.filter((x) => x.id !== t.id));
     else {
-      if (current?.id === t.id) play(advance(queue, current));
+      if (current?.id === t.id) play(advance(queue, current), false);
       setQueue(queue.filter((x) => x.id !== t.id));
     }
   }
@@ -796,45 +799,20 @@ export default function App() {
         </button>
       </aside>
       {current && (
-        <footer>
-          <Cover item={current} />
-          {info(current)}
-          <button
-            aria-label="Previous"
-            disabled={!advance(queue, current, -1)}
-            onClick={() => play(advance(queue, current, -1))}
-          >
-            ❮
-          </button>
-          {current.preview_url ? (
-            <audio
-              key={current.id}
-              controls
-              autoPlay
-              ref={audio}
-              src={current.preview_url}
-              onEnded={() => play(advance(queue, current))}
-              onError={() => report('Preview unavailable. Try Next.')}
-            />
-          ) : current.uri ? (
-            <SpotifyPlayer
-              track={current}
-              report={report}
-              onEnd={() => play(advance(queue, current))}
-            />
-          ) : (
-            <span>No preview available</span>
-          )}
-          <button
-            aria-label="Next"
-            onClick={() => play(advance(queue, current))}
-          >
-            ❯
-          </button>
-          <button aria-label="Close player" onClick={() => setCurrent(null)}>
-            ×
-          </button>
-        </footer>
+        <Player
+          track={current}
+          queue={queue}
+          play={play}
+          close={() => setCurrent(null)}
+          add={add}
+          full={full}
+          setFull={setFull}
+          notice={notice}
+          report={report}
+          user={user}
+          options={options}
+          device={device}
+        />
       )}
       {notice && <output>{notice}</output>}
     </>

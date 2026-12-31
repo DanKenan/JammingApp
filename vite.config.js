@@ -1,9 +1,10 @@
+import { releaseDefaults } from './src/services/releaseDefaults.js';
 import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 // Keep the editable snapshot complete. In production each release needs only
-// one copy of its artwork URL. catalog.js restores inherited images at load.
+// one copy of its shared metadata. catalog.js restores inherited values at load.
 const compactCatalog = {
   name: 'compact-catalog',
   apply: 'build',
@@ -13,8 +14,12 @@ const compactCatalog = {
     const snapshot = JSON.parse(readFileSync(id.split('?')[0], 'utf8'));
     for (const artist of snapshot.artists) {
       for (const release of [...artist.albums, ...artist.singles]) {
+        const defaults = Object.entries(releaseDefaults(release));
         for (const track of release.tracks) {
-          if (track.image === release.image) delete track.image;
+          for (const [field, value] of defaults) {
+            if (JSON.stringify(track[field]) === JSON.stringify(value))
+              delete track[field];
+          }
         }
       }
     }
