@@ -18,6 +18,5 @@
   <rect x="37" y="21" width="4" height="22" rx="2" fill="url(#yvGold)"/>
   <rect x="44" y="27" width="4" height="10" rx="2" fill="url(#yvGold)" opacity="0.75"/>
   <circle cx="32" cy="10" r="2.2" fill="#F7D785"/>
-  <text x="72" y="34" font-family="Inter, system-ui, sans-serif" font-size="22" font-weight="800" fill="#F4F7FB" letter-spacing="-0.5">Yiddishe<tspan fill="#E6B85C">Vibes</tspan></text>
-  <text x="73" y="50" font-family="Inter, system-ui, sans-serif" font-size="10.5" font-weight="600" fill="#9AA7BC" letter-spacing="0.8">KOSHER JEWISH MUSIC</text>
+  <text x="72" y="40" font-family="Inter, system-ui, sans-serif" font-size="22" font-weight="800" fill="#F4F7FB" letter-spacing="-0.5">Yiddishe<tspan fill="#E6B85C">Vibes</tspan></text>
 </svg>

@@ -124,7 +124,7 @@ export async function savePlaylistToSpotify({
       name: cleanName,
       description:
         description ||
-        'Created with YiddisheVibes · Kosher Jewish Music Filter',
+        'Created with YiddisheVibes',
       public: Boolean(isPublic),
     }),
   });

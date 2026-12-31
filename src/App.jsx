@@ -1,9 +1,11 @@
+import { SearchBox, SearchResults } from './Search';
+import { buildIndex } from './services/search';
+import { albumTracks } from './services/discography';
 import React, { useEffect, useState, useRef, useMemo } from 'react';
 import {
   evaluateArtist,
   filterTracks,
   resolveCanonical as key,
-  getCatalogLists,
 } from './services/kosherFilter';
 import {
   getStoredToken,
@@ -18,10 +20,8 @@ import {
   carousels,
   artists,
   all,
-  byArtist,
+  releases,
   artistPage,
-  albumTracks,
-  searchPublic,
 } from './services/catalog';
 import { advance, append } from './services/queue';
 
@@ -75,9 +75,12 @@ function Carousel({ title, children }) {
     </section>
   );
 }
-function Album({ album, safe, add, rows, report }) {
+function Album({ album, safe, add, rows, report, expanded, link }) {
   const [list, setList] = useState(null);
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (expanded) load();
+  }, [expanded, album.id]);
   async function load(target) {
     if (!target && list) return setList(null);
     setBusy(true);
@@ -96,21 +99,24 @@ function Album({ album, safe, add, rows, report }) {
     <article>
       <div className="line">
         <Cover item={album} />
-        <button
-          className="label"
-          disabled={busy}
-          onClick={() => load()}
-          aria-expanded={!!list}
-        >
-          {album.name} {list ? '⌃' : '⌄'}
-        </button>
+        <div className="release-title">
+          <button
+            className="label"
+            disabled={busy}
+            onClick={() => load()}
+            aria-expanded={!!list}
+          >
+            {album.name} {list ? '⌃' : '⌄'}
+          </button>
+          {link && album.artist && link(album.artist)}{' '}
+        </div>
         {['Queue', 'Playlist'].map((target) => (
           <button disabled={busy} key={target} onClick={() => load(target)}>
             + Add Full Album to {target}
           </button>
         ))}
       </div>
-      {busy ? <div className="loading" /> : list && rows(list)}
+      {busy ? <div className="loading" /> : list && rows(safe(list))}
     </article>
   );
 }
@@ -144,19 +150,19 @@ function Library({ options, push, report }) {
               {result ? (
                 <>
                   <span>
-                    {result.passed.length} kosher · {result.blocked.length}{' '}
+                    {result.passed.length} included · {result.blocked.length}{' '}
                     filtered
                   </span>
                   <button
                     disabled={!result.passed.length}
                     onClick={() =>
                       push({
-                        name: p.name + ' · Kosher',
+                        name: p.name + ' · Filtered',
                         tracks: result.passed,
                       })
                     }
                   >
-                    Save Kosher Copy
+                    Save Filtered Copy
                   </button>
                 </>
               ) : (
@@ -181,10 +187,10 @@ function Library({ options, push, report }) {
 
 export default function App() {
   const [page, go] = useState('Home'),
-    [query, setQuery] = useState(''),
-    [search, setSearch] = useState('');
-  const [profile, setProfile] = useState(null),
-    [results, setResults] = useState(null);
+    [mode, setMode] = useState('All'),
+    [search, setSearch] = useState(''),
+    [selected, setSelected] = useState(null);
+  const [profile, setProfile] = useState(null);
   const [user, setUser] = useState(null),
     [top, setTop] = useState([]);
   const premium = user?.product === 'premium';
@@ -244,8 +250,12 @@ export default function App() {
     const fail = (e) => {
       if (live) {
         report(e.message);
-        setResults([]);
-        setProfile({ name: page.artist, topTracks: [], albums: [] });
+        setProfile({
+          name: page.artist,
+          topTracks: [],
+          albums: [],
+          singles: [],
+        });
       }
     };
     if (page.artist) {
@@ -257,29 +267,6 @@ export default function App() {
       artistPage(page.artist, options)
         .then((data) => live && setProfile(data))
         .catch(fail);
-    } else if (page === 'Search') {
-      setResults(null);
-      const local = all.filter((t) =>
-        [t.name, t.album, ...t.artists.map((a) => a.name)].some((s) =>
-          key(s).includes(key(search)),
-        ),
-      );
-      if (local.length) setResults(local);
-      else
-        Promise.allSettled([
-          searchPublic(search),
-          ...(user ? [spotify.spotifySearch(search, user)] : []),
-        ]).then((res) => {
-          if (!live) return;
-          if (res.every((x) => x.status === 'rejected'))
-            return fail(res[0].reason);
-          setResults(
-            append(
-              [],
-              res.flatMap((x) => x.value || []),
-            ),
-          );
-        });
     }
     return () => {
       live = false;
@@ -288,6 +275,7 @@ export default function App() {
 
   function change(next) {
     setOptions(next);
+    setSelected(null);
     const clean = (list) => filterTracks(list, next).passed;
     setQueue(clean);
     setDraft(clean);
@@ -453,26 +441,33 @@ export default function App() {
   ]).sort((a, b) => popularity(b) - popularity(a));
   const featured = trending[0];
   const songs = profile?.topTracks.slice(0, 10);
-  const selected = tab === 'Queue' ? queue : draft;
-  const lists = getCatalogLists();
-  function submit(e) {
-    e.preventDefault();
-    const term = query.trim();
-    if (!key(term)) return;
-    const match =
-      byArtist(term)?.name ||
-      [
-        ...lists.maleJewish,
-        ...lists.femaleOrMixed,
-        ...options.customAllowed,
-      ].find((n) => key(n) === key(term));
-    if (match && evaluateArtist(match, options).allowed)
-      go({ artist: match, back: 'Home' });
-    else {
-      setSearch(term);
-      go('Search');
-    }
-  }
+  const tabItems = tab === 'Queue' ? queue : draft;
+  const index = useMemo(
+    () => buildIndex(artists, releases, all, options),
+    [options],
+  );
+  const searchProps = {
+    index,
+    options,
+    user,
+    mode,
+    select: (m) => {
+      setMode(m);
+      setSelected(null);
+    },
+  };
+  const album = (a, expanded = false) => (
+    <Album
+      key={a.id}
+      album={a}
+      expanded={expanded}
+      safe={safe}
+      add={add}
+      rows={rows}
+      report={report}
+      link={page === 'Search' ? link : null}
+    />
+  );
   return (
     <>
       <header>
@@ -491,16 +486,16 @@ export default function App() {
               </button>
             ))}
           </nav>
-          <form onSubmit={submit}>
-            <input
-              type="search"
-              placeholder="Search artists, albums, songs"
-              aria-label="Search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            <button aria-label="Submit search">⌕</button>
-          </form>
+          <SearchBox
+            {...searchProps}
+            onArtist={(artist) => go({ artist, back: page })}
+            onSearch={(term, pick) => {
+              setSearch(term);
+              setSelected(pick);
+              go('Search');
+              window.scrollTo(0, 0);
+            }}
+          />
           <button
             aria-label="Filter settings"
             onClick={() => toggle(!settings)}
@@ -589,16 +584,14 @@ export default function App() {
           </>
         )}
         {page === 'Search' && (
-          <>
-            <h2>Results for “{search}”</h2>
-            {!results ? (
-              <div className="loading" />
-            ) : safe(results).length ? (
-              rows(safe(results))
-            ) : (
-              <p>No matching kosher tracks found.</p>
-            )}
-          </>
+          <SearchResults
+            {...searchProps}
+            term={search}
+            selected={selected}
+            link={link}
+            rows={rows}
+            album={album}
+          />
         )}
         {page.artist && (
           <>
@@ -618,7 +611,6 @@ export default function App() {
                 >
                   <Cover item={profile} />
                   <div>
-                    <small>✓ KOSHER VERIFIED</small>
                     <h1>{profile.name}</h1>
                     {!!songs.length && (
                       <div className="group">
@@ -635,16 +627,17 @@ export default function App() {
                 <h2>Must-Listen</h2>
                 {songs.length ? rows(songs) : <p>No eligible songs found.</p>}
                 <h2>Albums</h2>
-                {profile.albums.map((a) => (
-                  <Album
-                    key={a.id}
-                    album={a}
-                    safe={safe}
-                    add={add}
-                    rows={rows}
-                    report={report}
-                  />
-                ))}
+                {profile.albums.length ? (
+                  profile.albums.map((a) => album(a))
+                ) : (
+                  <p>No albums found.</p>
+                )}
+                <h2>Singles &amp; EPs</h2>
+                {profile.singles.length ? (
+                  profile.singles.map((a) => album(a))
+                ) : (
+                  <p>No singles or EPs found.</p>
+                )}
               </>
             )}
           </>
@@ -724,8 +717,8 @@ export default function App() {
               ))}
             </div>
             <div className="scroll">
-              {!selected.length && <p>Add songs using + {tab}</p>}
-              {selected.map((t, i) => (
+              {!tabItems.length && <p>Add songs using + {tab}</p>}
+              {tabItems.map((t, i) => (
                 <div className="line" key={t.id}>
                   <button onClick={() => play(t)}>▶</button>
                   {info(t)}
